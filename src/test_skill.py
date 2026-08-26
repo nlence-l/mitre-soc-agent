@@ -1,3 +1,8 @@
+# NOTE: this is a minimal script that validates the Skill discovery
+# mechanism of the Claude Agent SDK (loading .claude/skills/ via
+# setting_sources + allowed_tools=["Skill"]). Not used by agent_sdk.py —
+# kept as a reference / sanity check for the Skills setup.
+
 import asyncio
 from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, TextBlock
 

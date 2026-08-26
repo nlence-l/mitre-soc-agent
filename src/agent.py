@@ -1,3 +1,10 @@
+# NOTE: hand-written agentic loop using the raw Anthropic Messages API
+# (no Agent SDK). Kept as a reference: it shows the tool-use mechanism
+# explicitly (stop_reason check, manual tool routing, message history
+# accumulation) before it was abstracted away by the Claude Agent SDK
+# in agent_sdk.py. Superseded for actual use, but demonstrates the
+# underlying protocol this project is built on.
+
 import os
 import json
 from dotenv import load_dotenv

@@ -2,9 +2,6 @@ import sys
 import asyncio
 from pathlib import Path
 
-# Make sure "src/" is importable regardless of the working directory
-# this script is launched from — required because the SDK itself must
-# be launched from the project root (to find .claude/skills/).
 sys.path.insert(0, str(Path(__file__).parent))
 
 from claude_agent_sdk import (
@@ -12,31 +9,29 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     AssistantMessage,
     TextBlock,
-    create_sdk_mcp_server,
 )
 
-from tools_sdk import search_technique_tool, get_technique_tool
 from attack_data import SYSTEM_PROMPT
-
-
-# Package our two tools into an in-process MCP server
-server = create_sdk_mcp_server(
-    name="attack-tools",
-    version="1.0.0",
-    tools=[search_technique_tool, get_technique_tool],
-)
 
 
 async def main():
     options = ClaudeAgentOptions(
         model="claude-sonnet-4-5",
         system_prompt=SYSTEM_PROMPT,
-        setting_sources=["project"],  # required to discover .claude/skills/
-        mcp_servers={"attack": server},
+        setting_sources=["project"],
+        # Connect to the standalone MCP server as a subprocess over stdio,
+        # instead of running the tools in-process.
+        mcp_servers={
+            "attack": {
+                "type": "stdio",
+                "command": "python",
+                "args": ["src/mcp_server.py"],
+            }
+        },
         allowed_tools=[
             "Skill",
-            "mcp__attack__search_technique",
-            "mcp__attack__get_technique",
+            "mcp__attack__search_technique_tool",
+            "mcp__attack__get_technique_tool",
         ],
         max_turns=10,
     )
@@ -46,6 +41,8 @@ async def main():
         "a suspicious PowerShell process launched and attempted to connect to "
         "an unknown external IP address."
     )
+
+    report_text = ""
 
     async with ClaudeSDKClient(options=options) as client:
         await client.query(
@@ -57,6 +54,10 @@ async def main():
                 for block in message.content:
                     if isinstance(block, TextBlock):
                         print(block.text, end="")
+                        report_text += block.text
+
+    with open("test_report.md", "w") as f:
+        f.write(report_text)
 
 
 if __name__ == "__main__":

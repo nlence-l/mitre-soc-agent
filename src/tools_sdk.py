@@ -1,3 +1,7 @@
+# NOTE: this was the in-process tool implementation, used before migrating
+# to the standalone MCP server (see mcp_server.py). Kept as a reference
+# for comparing the two approaches — not used by agent_sdk.py anymore.
+
 import json
 from pathlib import Path
 from claude_agent_sdk import tool
