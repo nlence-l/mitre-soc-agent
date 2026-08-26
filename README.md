@@ -1,50 +1,97 @@
 # mitre-soc-agent
 
 A SOC-oriented investigation agent that maps observed behaviors and indicators to
-[MITRE ATT&CK](https://attack.mitre.org/) techniques, built on Claude with tool use.
+[MITRE ATT&CK](https://attack.mitre.org/) techniques, using Claude with tool use.
 
-The agent runs an autonomous reasoning loop: given a question, it decides which
-tools to call, queries an official versioned ATT&CK dataset, and grounds its
-answers in the returned data rather than in unverifiable model memory.
+Given an incident description, the agent investigates using ATT&CK data, produces
+a structured Markdown report (observed behaviors, mapped techniques, tactics,
+analyst notes), and grounds every claim in traceable technique IDs rather than
+unverifiable model memory.
 
 ## Why this project
 
 In a security context, an assistant that blends verified data with its own
 recollection is dangerous: it can present unsourced or outdated claims as fact.
-This agent is designed for **traceability** — every technique it cites comes with
-its ATT&CK ID, and it is instructed to state explicitly when information falls
-outside its tool results instead of filling the gap from memory.
+This agent is designed for **traceability and reliability**: every technique it
+cites comes with its ATT&CK ID, and it is instructed to state explicitly when
+information falls outside its tool results instead of filling the gap from
+memory. This was validated directly — see [Reliability testing](#reliability-testing)
+below.
 
-## How it works
+## Three implementations, one project
 
-The agent is built on the Anthropic Messages API with tool use. The core is a
-hand-written agentic loop:
+This repo intentionally keeps three working implementations of the same agent,
+each built on a different layer of the Anthropic stack. They are not dead code:
+together they document a deliberate progression from the raw protocol to a
+production-style architecture.
 
-1. The user asks a question.
-2. Claude decides whether to call a tool.
-3. If it does, the code executes the tool and returns the result.
-4. The loop repeats until Claude produces a final answer.
+| File | Layer | What it demonstrates |
+|------|-------|----------------------|
+| `src/agent.py` | Anthropic Messages API | Hand-written agentic loop: manual `stop_reason` check, manual tool routing, manual message history accumulation. No SDK abstraction — this is the tool-use protocol made explicit. |
+| `src/agent_sdk_old.py` | Claude Agent SDK, in-process tools | Tools declared with `@tool` and packaged via `create_sdk_mcp_server`; they still run inside the same Python process as the agent. |
+| `src/agent_sdk.py` | Claude Agent SDK, **standalone MCP server** | The current, actively used version. Tools live in `src/mcp_server.py`, a separate process the agent connects to over stdio using the real MCP protocol — testable and reusable independently of this agent. |
 
-A system prompt frames the agent as a SOC analyst and enforces the reliability
-rules (source answers from tools, cite technique IDs, flag out-of-scope requests).
+`src/agent_sdk.py` is the one you run. The other two are kept, annotated, as a
+reference for comparing implementation levels.
+
+## How the current agent works
+
+1. `agent_sdk.py` starts `mcp_server.py` as a subprocess (stdio transport) and
+   connects to it as an MCP client.
+2. A system prompt frames the agent as a SOC analyst and enforces reliability
+   rules (source answers from tools, cite technique IDs, flag out-of-scope
+   requests).
+3. A Skill (`.claude/skills/incident-report/`) is discovered automatically and
+   defines the report structure whenever an incident is described — it is not
+   hardcoded into the prompt, so it only loads when relevant.
+4. The agent reasons over the incident, calling `search_technique_tool` and
+   `get_technique_tool` as needed (usually several times, refining its search),
+   until it produces a final report.
 
 ## Tools
 
+Exposed by `src/mcp_server.py` as an MCP server (Python SDK, `MCPServer`):
+
 | Tool | Purpose |
 |------|---------|
-| `search_technique` | Keyword search across ATT&CK techniques (name and description). Returns a list of matches. |
-| `get_technique` | Exact lookup of a single technique by its ATT&CK ID (e.g. `T1566`). |
+| `search_technique_tool` | Keyword search across ATT&CK techniques (name and description). Returns a list of matches. |
+| `get_technique_tool` | Exact lookup of a single technique by its ATT&CK ID (e.g. `T1566`). |
+
+## Reliability testing
+
+The system prompt's reliability rules were validated empirically, not just
+assumed. Asking the agent "which APT groups use spearphishing?" — a question
+its tools cannot answer, since they expose techniques but not group/technique
+relationships — produced two different behaviors:
+
+- **Without the system prompt:** the agent listed real APT group names from
+  model memory, while implying they came from the tool results.
+- **With the system prompt:** the agent explicitly stated its tools don't
+  return group associations, and named the specific tool it would need instead.
+
+This is the core design goal of the project: an agent that knows and states
+the limits of what it can verify.
 
 ## Project structure
 
 ```
 mitre-soc-agent/
-├── data/                     # ATT&CK STIX dataset (git-ignored, downloaded separately)
+├── .claude/
+│   └── skills/
+│       └── incident-report/
+│           └── SKILL.md          # report structure, discovered automatically
+├── data/                          # ATT&CK STIX dataset (git-ignored)
 │   └── enterprise-attack.json
 ├── src/
-│   ├── agent.py              # entry point: the agentic loop
-│   └── attack_data.py        # data loading, tools, tool declarations, system prompt
-├── .env.example              # template for the required API key
+│   ├── agent.py                   # Messages API, hand-written loop (reference)
+│   ├── agent_sdk_old.py           # Agent SDK, in-process tools (reference)
+│   ├── agent_sdk.py               # Agent SDK, standalone MCP server (current)
+│   ├── mcp_server.py              # standalone MCP server (FastMCP/MCPServer)
+│   ├── tools_sdk.py               # in-process tool definitions (used by agent_sdk_old.py)
+│   ├── attack_data.py             # STIX loading, search/get logic, system prompt
+│   └── test_skill.py              # minimal script validating Skill discovery
+├── test_report.md                 # example report generated by the agent
+├── .env.example
 ├── .gitignore
 ├── requirements.txt
 └── README.md
@@ -52,7 +99,9 @@ mitre-soc-agent/
 
 ## Setup
 
-Requires Python 3.10+.
+Requires Python 3.10+, Node.js 18+, and the
+[Claude Code CLI](https://claude.com/product/claude-code) (the Agent SDK drives
+it under the hood).
 
 1. Clone the repo and create a virtual environment:
 
@@ -67,15 +116,16 @@ Requires Python 3.10+.
    pip install -r requirements.txt
    ```
 
-3. Configure your API key. Copy `.env.example` to `.env` and fill in your
-   Anthropic API key:
+3. Configure your API key. Copy `.env.example` to `.env` and set
+   `ANTHROPIC_API_KEY`.
+
+4. Authenticate the Claude Code CLI (used by the Agent SDK):
 
    ```bash
-   cp .env.example .env
-   # then edit .env and set ANTHROPIC_API_KEY
+   claude
    ```
 
-4. Download the ATT&CK Enterprise dataset (v19.2) into `data/`:
+5. Download the ATT&CK Enterprise dataset (v19.2) into `data/`:
 
    ```bash
    curl -L -o data/enterprise-attack.json \
@@ -84,15 +134,21 @@ Requires Python 3.10+.
 
 ## Usage
 
-Run the agent from the `src/` directory:
+Run from the project root (required so the SDK can discover `.claude/skills/`):
 
 ```bash
-cd src
-python agent.py
+python src/agent_sdk.py
 ```
 
-The agent will run its reasoning loop, printing each tool call it makes before
-producing a final answer.
+The agent starts the MCP server as a subprocess, investigates the hardcoded
+sample incident, prints its reasoning and tool calls, and writes the final
+report to `test_report.md`.
+
+To test the MCP server in isolation, without the agent:
+
+```bash
+npx @modelcontextprotocol/inspector python src/mcp_server.py
+```
 
 ## Data source
 
@@ -100,6 +156,12 @@ Techniques are loaded from the official
 [MITRE ATT&CK STIX data](https://github.com/mitre-attack/attack-stix-data),
 Enterprise matrix, version 19.2. Pinning a specific version keeps the project
 reproducible.
+
+## Roadmap
+
+- [ ] Group/technique mapping tool (`get_groups_for_technique`) using STIX relationships
+- [ ] Streamable HTTP transport for the MCP server (multi-client / remote deployment)
+- [ ] Persistent memory (seen IoCs, environment-specific false positives)
 
 ## Disclaimer
 
